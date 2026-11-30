@@ -1,0 +1,10 @@
+# Everything that goes into the built app, and nothing else.
+# build_app.bat / build_app.sh install exactly these into .venv-build and build from there.
+numpy
+pandas
+matplotlib>=3.8
+scipy
+PySide6-Essentials>=6.4   # QtCore/QtGui/QtWidgets/QtSvg; the full PySide6 adds ~500 MB of unused Addons
+openpyxl                  # pandas.read_excel for .xlsx / .xlsm
+xlrd                      # pandas.read_excel for .xls
+pyinstaller
