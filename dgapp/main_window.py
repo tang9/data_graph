@@ -149,6 +149,7 @@ class MainWindow(QtWidgets.QMainWindow):
         add_action(s, "sheet", "New worksheet", self.new_sheet)
         s.addSeparator()
         for icon_name, text, name in (("col_add", "Add column", "add_column"),
+                                      ("row_add", "Add rows (count set in the worksheet toolbar)", "add_rows"),
                                       ("col_del", "Delete selected columns", "delete_columns"),
                                       ("col_left", "Move selected columns left (Alt+Left)", "move_left"),
                                       ("col_right", "Move selected columns right (Alt+Right)", "move_right"),
@@ -173,7 +174,7 @@ class MainWindow(QtWidgets.QMainWindow):
         add_action(p, "graph", "New empty graph", self.new_graph)
 
         a = mb.addMenu("&Analysis")
-        add_action(a, "fit", "Peak fitting…", self.fit_from_active, shortcut=QtGui.QKeySequence("Ctrl+F"))
+        add_action(a, "fit", "Fitting (peaks, curves)…", self.fit_from_active, shortcut=QtGui.QKeySequence("Ctrl+F"))
 
         v = mb.addMenu("&View")
         tm = v.addMenu("Theme")
@@ -229,7 +230,7 @@ class MainWindow(QtWidgets.QMainWindow):
         add_action(tb, "surface", "3D surface", lambda: self._plot_active_matrix("surface"),
                    "3D surface of the current matrix")
         tb.addSeparator()
-        add_action(tb, "fit", "Peak fitting", self.fit_from_active, "Peak fitting (Ctrl+F)")
+        add_action(tb, "fit", "Fitting", self.fit_from_active, "Peak and curve fitting (Ctrl+F)")
         spacer = QtWidgets.QWidget()
         spacer.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
         tb.addWidget(spacer)
@@ -644,7 +645,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if kind == "graph":
                 menu.addAction("Duplicate graph", lambda: self.duplicate_graph(name))
             if kind == "sheet":
-                menu.addAction("Peak fitting…", lambda: self.open_fit(name))
+                menu.addAction("Fitting (peaks, curves)…", lambda: self.open_fit(name))
                 if "fit" in self.project.sheets[name].attrs:
                     menu.addAction("Reopen this fit…", lambda: self.reopen_fit(name))
             menu.addSeparator()
@@ -958,7 +959,7 @@ class MainWindow(QtWidgets.QMainWindow):
                  yerr: str | None = None, graph=None, panel_index: int | None = None, spec: dict | None = None):
         from .fit_view import FitWindow
         if not self.project.sheets:
-            QtWidgets.QMessageBox.information(self, "Peak fitting", "The project has no worksheets yet.")
+            QtWidgets.QMessageBox.information(self, "Fitting", "The project has no worksheets yet.")
             return
         win = FitWindow(self, sheet, x, y, yerr, graph, panel_index, spec)
         def alive(w) -> bool:

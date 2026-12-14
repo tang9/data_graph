@@ -1,4 +1,5 @@
-"""Peak fitting window: click on the plot to add peaks, edit parameters, fit, write results."""
+"""Fitting window: peaks on a baseline (click on the plot to add peaks) or a curve function
+(polynomial, exponential, … or a custom formula); edit parameters, fit, write results."""
 
 from __future__ import annotations
 
@@ -18,6 +19,12 @@ from .widgets import CoordLabel, NavBar
 
 HINT = ("<b>Left-click</b> on the plot to add a peak, <b>right-click</b> to remove the nearest one. "
         "To set the fit range, zoom in with the toolbar magnifier and click \"Use current view\".")
+CURVE_HINT = ("Start values are estimated from the data; edit them in the table if the fit goes astray. "
+              "To set the fit range, zoom in with the toolbar magnifier and click \"Use current view\".")
+DEFAULT_FORMULA = "a*exp(-b*x) + c"
+FORMULA_HELP = ("An expression in x. Every other name is a fit parameter.\n"
+                "Functions: sin cos tan asin acos atan sinh cosh tanh exp log (= ln) log10 log2 sqrt abs\n"
+                "erf erfc sign heaviside where minimum maximum; constants pi, e. ^ means power.")
 
 
 def _fmt(v) -> str:
@@ -74,7 +81,7 @@ class FitWindow(QtWidgets.QWidget):
         hb.addWidget(CoordLabel(self.canvas))
         lv.addWidget(header)
         lv.addWidget(self.canvas, 1)
-        hint = QtWidgets.QLabel(HINT)
+        self.hint = hint = QtWidgets.QLabel(HINT)
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         hint.setContentsMargins(12, 8, 12, 10)
@@ -117,7 +124,44 @@ class FitWindow(QtWidgets.QWidget):
         pv.addWidget(g_data)
 
         g_model = QtWidgets.QGroupBox("Model")
-        fm = QtWidgets.QFormLayout(g_model)
+        mv = QtWidgets.QVBoxLayout(g_model)
+        ft = QtWidgets.QFormLayout()
+        self.type_box = QtWidgets.QComboBox()
+        self.type_box.addItem("Peaks on a baseline", "peaks")
+        self.type_box.setItemData(0, "Gaussian, Lorentzian, Voigt … peaks on a polynomial baseline",
+                                  QtCore.Qt.ToolTipRole)
+        self.type_box.insertSeparator(1)
+        for k, (label, formula) in F.CURVES.items():
+            self.type_box.addItem(label, k)
+            self.type_box.setItemData(self.type_box.count() - 1, formula, QtCore.Qt.ToolTipRole)
+        self.type_box.setMaxVisibleItems(self.type_box.count())
+        self.type_box.currentIndexChanged.connect(self._type_changed)
+        ft.addRow("Fit type", self.type_box)
+        mv.addLayout(ft)
+
+        self.curve_box = QtWidgets.QWidget()
+        self.curve_form = fc = QtWidgets.QFormLayout(self.curve_box)
+        fc.setContentsMargins(0, 0, 0, 0)
+        self.degree_spin = QtWidgets.QSpinBox()
+        self.degree_spin.setRange(1, F.MAX_POLY_DEGREE)
+        self.degree_spin.setValue(2)
+        self.degree_spin.valueChanged.connect(self._degree_changed)
+        fc.addRow("Degree", self.degree_spin)
+        self.formula_edit = QtWidgets.QLineEdit(DEFAULT_FORMULA)
+        self.formula_edit.setPlaceholderText(DEFAULT_FORMULA)
+        self.formula_edit.setToolTip(FORMULA_HELP)
+        self.formula_edit.editingFinished.connect(self._formula_edited)
+        fc.addRow("y =", self.formula_edit)
+        self.formula_label = QtWidgets.QLabel()
+        self.formula_label.setObjectName("Hint")
+        self.formula_label.setWordWrap(True)
+        fc.addRow(self.formula_label)
+        mv.addWidget(self.curve_box)
+
+        self.peak_box = QtWidgets.QWidget()
+        fm = QtWidgets.QFormLayout(self.peak_box)
+        fm.setContentsMargins(0, 0, 0, 0)
+        mv.addWidget(self.peak_box)
         self.base_box = QtWidgets.QComboBox()
         for k, (label, _) in F.BASELINES.items():
             self.base_box.addItem(label, k)
@@ -174,7 +218,8 @@ class FitWindow(QtWidgets.QWidget):
         self.fit_btn.clicked.connect(self.do_fit)
         fb.addWidget(self.fit_btn, 2)
         b = QtWidgets.QPushButton("Re-estimate start values")
-        b.setToolTip("Keep the number of peaks and their profiles; re-estimate the baseline and each peak's height and width")
+        b.setToolTip("Estimate the start values from the data again (peaks: keep their number and profiles; "
+                     "fixed parameters keep their values)")
         b.clicked.connect(self.reguess)
         fb.addWidget(b, 1)
         pv.addLayout(fb)
@@ -192,9 +237,9 @@ class FitWindow(QtWidgets.QWidget):
         self.cb_graph = QtWidgets.QCheckBox("Add the fit curves to the original graph")
         self.cb_graph.setEnabled(graph is not None and panel_index is not None)
         self.cb_graph.setChecked(self.cb_graph.isEnabled())
-        self.cb_new = QtWidgets.QCheckBox("New fit graph (data + fit + peaks + residual)")
+        self.cb_new = QtWidgets.QCheckBox("New fit graph (data + fit + residual)")
         self.cb_new.setChecked(True)
-        note = QtWidgets.QLabel("Creates two worksheets: fit curves and peak parameters")
+        note = QtWidgets.QLabel("Creates two worksheets: fit curves and fit parameters")
         note.setObjectName("Hint")
         fo.addWidget(note)
         fo.addWidget(self.cb_graph)
@@ -228,6 +273,7 @@ class FitWindow(QtWidgets.QWidget):
         self.base_box.setCurrentIndex(self.base_box.findData(self.spec["baseline"]))
         self.base_box.blockSignals(False)
         self._show_range()
+        self._sync_type_widgets()
         if spec is None:
             try:
                 self.auto_peaks(silent=True)
@@ -330,6 +376,9 @@ class FitWindow(QtWidgets.QWidget):
         self._fill_columns()
         self.spec["xrange"] = None
         self._show_range()
+        if self._curve_mode():
+            self._data_changed()  # new start values for the curve
+            return
         self.spec["peaks"] = []
         try:
             self.auto_peaks(silent=True)
@@ -340,6 +389,8 @@ class FitWindow(QtWidgets.QWidget):
         x, y, _ = self._data()
         if x is not None:
             self.spec = F.guess_baseline(self.spec, x, y)
+            if self._curve_mode():
+                self._guess_curve()
         self._stale()
         self._build_table()
         self.redraw(keep_view=False)
@@ -363,6 +414,8 @@ class FitWindow(QtWidgets.QWidget):
             hi = np.nanmax(x) if hi is None else hi
             for pk in self.spec["peaks"]:  # keep center bounds inside the new range
                 pk["params"]["center"].update(min=float(lo), max=float(hi))
+            if self._curve_mode():
+                self._guess_curve()
         self._stale()
         self._build_table()
         self.redraw()
@@ -419,6 +472,12 @@ class FitWindow(QtWidgets.QWidget):
         x, y, _ = self._data()
         if x is None:
             return
+        if self._curve_mode():
+            self._guess_curve()
+            self._stale()
+            self._build_table()
+            self.redraw()
+            return
         models = [p["model"] for p in self.spec["peaks"]]
         if not models:
             self.auto_peaks()
@@ -434,6 +493,96 @@ class FitWindow(QtWidgets.QWidget):
         self._stale()
         self._build_table()
         self.redraw()
+
+    # ------------------------------------------------------------------ curve functions
+    def _curve_mode(self) -> bool:
+        return bool(self.spec.get("curve"))
+
+    def _sync_type_widgets(self):
+        """Show the controls of the current fit type (peaks or a curve function)."""
+        curve = self.spec.get("curve")
+        self.type_box.blockSignals(True)
+        self.type_box.setCurrentIndex(self.type_box.findData(curve["model"] if curve else "peaks"))
+        self.type_box.blockSignals(False)
+        self.peak_box.setVisible(not curve)
+        self.curve_box.setVisible(bool(curve))
+        self.hint.setText(CURVE_HINT if curve else HINT)
+        self.setWindowTitle("Curve fitting" if curve else "Peak fitting")
+        if not curve:
+            return
+        m = curve["model"]
+        self.curve_form.setRowVisible(self.degree_spin, m == "poly")
+        self.curve_form.setRowVisible(self.formula_edit, m == "custom")
+        if m == "poly":
+            self.degree_spin.blockSignals(True)
+            self.degree_spin.setValue(int(curve.get("degree", 2)))
+            self.degree_spin.blockSignals(False)
+        if m == "custom":
+            self.formula_edit.setText(curve.get("formula", ""))
+            self.formula_label.setText(FORMULA_HELP.split("\n", 1)[0])
+        else:
+            self.formula_label.setText(F.curve_formula(curve))
+
+    def _guess_curve(self):
+        """Start values of the curve from the data (fixed parameters keep their values)."""
+        c = self.spec["curve"]
+        x, y, _ = self._data()
+        if x is None:
+            x = y = np.array([])
+        self.spec["curve"] = F.guess_curve(c["model"], x, y, self.spec.get("xrange"), c.get("degree", 2),
+                                           c.get("formula", ""), old=c)
+
+    def _set_curve(self, model: str, degree: int | None = None, formula: str | None = None):
+        old = self.spec.get("curve") or {}
+        self.spec = F.new_spec("none", self.spec.get("xrange"))
+        self.spec["curve"] = {
+            "model": model,
+            "degree": self.degree_spin.value() if degree is None else degree,
+            "formula": (self.formula_edit.text().strip() or DEFAULT_FORMULA) if formula is None else formula,
+            # same model: keep fixed flags, bounds and (custom) values of parameters of the same name
+            "params": old.get("params", {}) if old.get("model") == model else {},
+        }
+        self._guess_curve()
+        self._sync_type_widgets()
+        self._stale()
+        self._build_table()
+        self.redraw()
+
+    def _type_changed(self, *_):
+        t = self.type_box.currentData()
+        if t is None:  # the separator
+            return
+        try:
+            if t != "peaks":
+                self._set_curve(t)
+                return
+        except ValueError as e:  # a bad custom formula
+            QtWidgets.QMessageBox.warning(self, "Curve fitting", str(e))
+            self._sync_type_widgets()
+            return
+        self.spec = F.new_spec(self.base_box.currentData() or "linear", self.spec.get("xrange"))
+        self._sync_type_widgets()
+        try:
+            self.auto_peaks(silent=True)
+        except Exception:
+            self._data_changed()
+
+    def _degree_changed(self, n: int):
+        if self._curve_mode() and self.spec["curve"]["model"] == "poly":
+            self._set_curve("poly", degree=n)
+
+    def _formula_edited(self):
+        if not self._curve_mode() or self.spec["curve"]["model"] != "custom":
+            return
+        text = self.formula_edit.text().strip()
+        if text == self.spec["curve"].get("formula"):
+            return
+        try:
+            F.formula_params(text)
+        except ValueError as e:
+            self.formula_label.setText(f"<span style='color:#c33'>{e}</span>")
+            return
+        self._set_curve("custom", formula=text)
 
     def clear_peaks(self):
         self.spec["peaks"] = []
@@ -468,7 +617,7 @@ class FitWindow(QtWidgets.QWidget):
         self.spec["peaks"].sort(key=F.peak_position)
 
     def _on_press(self, ev):
-        if self.toolbar.mode or ev.inaxes is not self.ax or ev.xdata is None:
+        if self.toolbar.mode or ev.inaxes is not self.ax or ev.xdata is None or self._curve_mode():
             return
         x, y, _ = self._data()
         if x is None:
@@ -499,6 +648,11 @@ class FitWindow(QtWidgets.QWidget):
         rows: list = []
         for k, p in enumerate(self.spec["baseline_params"]):
             rows.append(("param", p, f"Baseline b{k}"))
+        curve = self.spec.get("curve")
+        if curve:
+            rows.append(("curvehead", None, F.CURVES[curve["model"]][0]))
+            for name in F.curve_param_names(curve):
+                rows.append(("param", curve["params"][name], "   " + F.CURVE_PARAM_LABELS.get(name, name)))
         for i, pk in enumerate(self.spec["peaks"]):
             rows.append(("header", i, f"Peak {i + 1}"))
             for name in F.MODELS[pk["model"]][1]:
@@ -509,6 +663,18 @@ class FitWindow(QtWidgets.QWidget):
             name = QtWidgets.QTableWidgetItem(label)
             name.setFlags(QtCore.Qt.ItemIsEnabled)
             t.setItem(r, 0, name)
+            if kind == "curvehead":
+                f = name.font()
+                f.setBold(True)
+                name.setFont(f)
+                formula = QtWidgets.QTableWidgetItem(F.curve_formula(curve))
+                formula.setFlags(QtCore.Qt.ItemIsEnabled)
+                formula.setToolTip(F.curve_formula(curve))
+                t.setItem(r, 1, formula)
+                t.setSpan(r, 1, 1, 5)
+                for c in (0, 1):
+                    t.item(r, c).setBackground(head_bg)
+                continue
             if kind == "header":
                 f = name.font()
                 f.setBold(True)
@@ -608,7 +774,7 @@ class FitWindow(QtWidgets.QWidget):
                 top = F.peak_height(pk) + float(F.eval_baseline(spec, [c])[0])
                 ax.annotate(str(i + 1), (c, top), xytext=(0, 4), textcoords="offset points", ha="center",
                             va="bottom", color=color, fontweight="bold")
-            if spec["peaks"] or spec["baseline_params"]:
+            if spec["peaks"] or spec["baseline_params"] or spec.get("curve"):
                 ax.plot(xd, F.eval_total(spec, xd), "-" if fitted else "--", lw=1.8,
                         color="#d62728" if fitted else "#ff9900", label="fit" if fitted else "start values")
             if fitted:
@@ -643,7 +809,7 @@ class FitWindow(QtWidgets.QWidget):
         x, y, w = self._data()
         if x is None:
             return
-        if not self.spec["peaks"] and not self.spec["baseline_params"]:
+        if not self.spec["peaks"] and not self.spec["baseline_params"] and not self._curve_mode():
             QtWidgets.QMessageBox.information(self, "Fit", "There are no peaks yet. Click \"Find peaks\" or left-click on the plot.")
             return
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)

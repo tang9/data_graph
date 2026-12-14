@@ -208,7 +208,7 @@ class SheetModel(QtCore.QAbstractTableModel):
         if role == QtCore.Qt.DisplayRole:
             return "+" if section >= len(self.df) else str(section + 1)
         if role == QtCore.Qt.ToolTipRole and section >= len(self.df):
-            return "Type here to add a row"
+            return "Type here to add a row, or click to add several blank rows"
         return None
 
     def flags(self, index):
@@ -330,6 +330,23 @@ class SheetModel(QtCore.QAbstractTableModel):
             return False
         self.set_cells(index.row(), index.column(), [[str(value)]])
         return True
+
+    def add_rows(self, n: int) -> None:
+        """Append ``n`` blank rows at the bottom."""
+        if n <= 0:
+            return
+        df = self.sheet.df
+        self.beginResetModel()
+        for col in df.columns:
+            if df[col].dtype.kind in "iub":
+                df[col] = df[col].astype(float)  # an int/bool column cannot hold NaN
+        extra = pd.DataFrame(np.nan, index=range(n), columns=df.columns)
+        for col in df.columns:
+            if df[col].dtype == object or not pd.api.types.is_numeric_dtype(df[col]):
+                extra[col] = extra[col].astype(object)
+        self.sheet.df = pd.concat([df, extra], ignore_index=True)
+        self.endResetModel()
+        self.edited.emit()
 
     def reset(self):
         self.beginResetModel()
@@ -587,6 +604,20 @@ class SheetWindow(QtWidgets.QWidget):
             a.setShortcutContext(QtCore.Qt.WidgetWithChildrenShortcut)
             self.addAction(a)
         tb.addSeparator()
+        add_action(tb, "row_add", "Add blank rows at the bottom", self.add_rows)
+        self.row_count = QtWidgets.QSpinBox()
+        self.row_count.setRange(1, 100_000)
+        self.row_count.setToolTip("How many rows “Add rows” adds")
+        try:
+            self.row_count.setValue(int(self.main.settings.value("sheet/add_rows", 10)))
+        except (TypeError, ValueError, AttributeError):
+            self.row_count.setValue(10)
+        self.row_count.valueChanged.connect(
+            lambda n: getattr(self.main, "settings", None) and self.main.settings.setValue("sheet/add_rows", n))
+        tb.addWidget(self.row_count)
+        self.table.verticalHeader().sectionClicked.connect(
+            lambda r: self.add_rows() if r >= len(self.sheet.df) else None)
+        tb.addSeparator()
         for icon_name, text, slot in (("sort_asc", "Sort ascending by the selected column", lambda: self.sort(True)),
                                       ("sort_desc", "Sort descending by the selected column", lambda: self.sort(False)),
                                       ("eraser", "Drop empty rows", self.drop_empty_rows),
@@ -609,7 +640,7 @@ class SheetWindow(QtWidgets.QWidget):
         tb.addWidget(plot_btn)
         for icon_name, text, slot, tip in (
                 ("to_matrix", "To matrix", self.to_matrix, "Convert x, y, z1, z2… columns to a matrix"),
-                ("fit", "Peak fit", self.main.fit_from_active, "Fit peaks in the selected X and Y columns")):
+                ("fit", "Fit", self.main.fit_from_active, "Fit peaks or a curve (polynomial, exponential, …) to the selected X and Y columns")):
             b = QtWidgets.QToolButton()
             b.setText(text)
             icons.bind(b, icon_name)
@@ -700,6 +731,13 @@ class SheetWindow(QtWidgets.QWidget):
             name += "_"
         df.insert(at, name, np.nan)
         self._structure_changed()
+
+    def add_rows(self, n: int | None = None):
+        """Append blank rows: ``n``, or the count set in the toolbar (10 by default)."""
+        n = self.row_count.value() if n is None or n is False else n
+        self.model.add_rows(n)
+        self.table.scrollToBottom()
+        self.main.statusBar().showMessage(f"Added {n} rows ({len(self.sheet.df)} in all)", 4000)
 
     def delete_columns(self):
         cols = self.selected_columns()

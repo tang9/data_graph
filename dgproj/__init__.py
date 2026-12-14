@@ -15,11 +15,11 @@ Typical use from a data-processing script::
 from .model import (AXES_DEFAULTS, FIGURE_DEFAULTS, FORMAT_VERSION, IMAGE_DEFAULTS, TRACE_DEFAULTS,
                     Graph, Matrix, Panel, Project, Sheet)
 from .fileio import load_project, save_project
-from .fitting import FitResult, fit_peaks, fit_spec, guess_peaks
+from .fitting import FitResult, fit_curve, fit_peaks, fit_spec, guess_peaks
 
 load = load_project
 
 __all__ = ["Project", "Sheet", "Matrix", "Graph", "Panel", "load", "load_project", "save_project",
-           "fit_peaks", "fit_spec", "guess_peaks", "FitResult",
+           "fit_peaks", "fit_curve", "fit_spec", "guess_peaks", "FitResult",
            "FIGURE_DEFAULTS", "AXES_DEFAULTS", "TRACE_DEFAULTS", "IMAGE_DEFAULTS", "FORMAT_VERSION"]
 __version__ = "0.1.0"

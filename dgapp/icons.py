@@ -46,6 +46,7 @@ PATHS: dict[str, str] = {
     "trash": '<path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/>'
              '<path d="M9 7V4.5h6V7"/>',
     "col_add": '<rect x="3" y="4" width="11" height="16" rx="2"/><path d="M8.5 4v16"/><path d="M18.5 9v6M15.5 12h6"/>',
+    "row_add": '<rect x="4" y="3" width="16" height="11" rx="2"/><path d="M4 8.5h16"/><path d="M12 15.5v6M9 18.5h6"/>',
     "col_del": '<rect x="3" y="4" width="11" height="16" rx="2"/><path d="M8.5 4v16"/><path d="M16 10l4.5 4.5'
                'M20.5 10L16 14.5"/>',
     "col_left": '<rect x="9" y="4" width="6" height="16" rx="1.5"/><path d="M6.5 12H2.5M4.5 10l-2 2 2 2"/>'

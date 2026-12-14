@@ -561,9 +561,9 @@ class PropertyPanel(QtWidgets.QWidget):
         tb.addWidget(tool_button("up", "Move up (drawn earlier)", lambda: self.move_trace(-1)))
         tb.addWidget(tool_button("down", "Move down (drawn later)", lambda: self.move_trace(1)))
         tb.addStretch(1)
-        fit_btn = QtWidgets.QPushButton("Peak-fit curve…")
+        fit_btn = QtWidgets.QPushButton("Fit curve…")
         icons.bind(fit_btn, "fit")
-        fit_btn.setToolTip("Open peak fitting for the selected curve")
+        fit_btn.setToolTip("Open fitting (peaks or a curve function) for the selected curve")
         fit_btn.clicked.connect(self.fit_current_trace)
         tb.addWidget(fit_btn)
         tl.addLayout(tb)
@@ -876,7 +876,7 @@ class PropertyPanel(QtWidgets.QWidget):
         p = self.panel()
         t = self._trace()
         if p is None or t is None:
-            QtWidgets.QMessageBox.information(self, "Peak fitting", "Select a curve first.")
+            QtWidgets.QMessageBox.information(self, "Fitting", "Select a curve first.")
             return
         self.gw.main.open_fit(t["sheet"], t["x"], t["y"], t["yerr"], graph=self.graph,
                               panel_index=self.current)

@@ -1,4 +1,5 @@
-"""Peak fitting on a polynomial baseline.
+"""Peak fitting on a polynomial baseline, and curve fitting (polynomial, exponential, power,
+logarithm, sigmoid, sine or a custom formula; see :func:`fit_curve`).
 
 Profiles: Gaussian, Lorentzian, Pseudo-Voigt, Voigt, sech², sech, sech² and Gaussian
 pulse autocorrelations, Lorentzian², super-Gaussian, bi-Gaussian and Fano. Peaks are
@@ -185,6 +186,258 @@ _FUNCS = {"gaussian": gaussian, "lorentzian": lorentzian, "pseudo_voigt": pseudo
           "fano": fano}
 
 
+# ----------------------------------------------------------------------------
+# Curve functions (fitted instead of peaks): spec["curve"] = {"model", "params", "degree", "formula"}
+# ----------------------------------------------------------------------------
+CURVES: dict[str, tuple[str, str]] = {  # name -> (label, formula shown to the user)
+    "linear": ("Linear", "y = a + b·x"),
+    "poly": ("Polynomial", "y = a0 + a1·x + a2·x² + … + an·xⁿ"),
+    "exp": ("Exponential", "y = y0 + A·exp(−x/τ)   (τ < 0 is growth)"),
+    "exp2": ("Double exponential", "y = y0 + A1·exp(−x/τ1) + A2·exp(−x/τ2)"),
+    "power": ("Power law", "y = A·x^b"),
+    "log": ("Logarithm", "y = a + b·ln(x)"),
+    "logistic": ("Sigmoid (Boltzmann)", "y = A2 + (A1 − A2) / (1 + exp((x − x0)/dx))"),
+    "sine": ("Sine", "y = y0 + A·sin(2π(x − xc)/T)"),
+    "custom": ("Custom formula", "Any expression in x, e.g. a*exp(-b*x) + c"),
+}
+_CURVE_PARAMS = {"linear": ["a", "b"], "exp": ["y0", "A", "tau"], "exp2": ["y0", "A1", "tau1", "A2", "tau2"],
+                 "power": ["A", "b"], "log": ["a", "b"], "logistic": ["A1", "A2", "x0", "dx"],
+                 "sine": ["y0", "A", "xc", "T"]}
+CURVE_PARAM_LABELS = {"tau": "τ", "tau1": "τ1", "tau2": "τ2"}
+MAX_POLY_DEGREE = 12
+
+# Names a custom formula may use besides x and its own parameters.
+_FORMULA_NS: dict[str, Any] = {k: getattr(np, k) for k in (
+    "sin", "cos", "tan", "arcsin", "arccos", "arctan", "arctan2", "sinh", "cosh", "tanh", "exp", "log",
+    "log10", "log2", "sqrt", "abs", "pi", "e", "where", "heaviside", "sign", "minimum", "maximum")}
+_FORMULA_NS.update(np=np, ln=np.log, asin=np.arcsin, acos=np.arccos, atan=np.arctan)
+try:
+    from scipy.special import erf, erfc
+    _FORMULA_NS.update(erf=erf, erfc=erfc)
+except ImportError:  # pragma: no cover
+    pass
+
+
+def formula_params(formula: str) -> list[str]:
+    """Parameter names of a custom formula, in order of appearance (everything but x and functions)."""
+    import ast
+    text = formula.strip()
+    if not text:
+        raise ValueError("Enter a formula, e.g. a*exp(-b*x) + c")
+    try:
+        tree = ast.parse(text.replace("^", "**"), mode="eval")
+    except SyntaxError as e:
+        raise ValueError(f"Formula syntax error: {e.msg}") from None
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id not in _FORMULA_NS:
+            raise ValueError(f"Unknown function {node.func.id!r}")
+        if isinstance(node, ast.Name) and node.id != "x" and node.id not in _FORMULA_NS:
+            found.append((node.col_offset, node.id))
+    names: list[str] = []
+    for _, n in sorted(found):  # ast.walk is breadth-first: order by position in the text
+        if n not in names:
+            names.append(n)
+    return names
+
+
+def curve_param_names(curve: dict) -> list[str]:
+    m = curve["model"]
+    if m == "poly":
+        return [f"a{k}" for k in range(int(curve.get("degree", 2)) + 1)]
+    if m == "custom":
+        return formula_params(curve.get("formula", ""))
+    return list(_CURVE_PARAMS[m])
+
+
+def curve_formula(curve: dict) -> str:
+    m = curve["model"]
+    if m == "custom":
+        return "y = " + curve.get("formula", "")
+    if m == "poly":
+        n = int(curve.get("degree", 2))
+        sup = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+        terms = ["a0"] + [f"a{k}·x" + (str(k).translate(sup) if k > 1 else "") for k in range(1, n + 1)]
+        return "y = " + " + ".join(terms)
+    return CURVES[m][1]
+
+
+def eval_curve_values(curve: dict, x, vals: Sequence[float]) -> np.ndarray:
+    x = np.asarray(x, dtype=float)
+    m = curve["model"]
+    if m == "linear":
+        a, b = vals
+        return a + b * x
+    if m == "poly":
+        return np.polynomial.polynomial.polyval(x, list(vals)) * np.ones_like(x)
+    if m == "exp":
+        y0, a, tau = vals
+        return y0 + a * np.exp(-x / tau)
+    if m == "exp2":
+        y0, a1, t1, a2, t2 = vals
+        return y0 + a1 * np.exp(-x / t1) + a2 * np.exp(-x / t2)
+    if m == "power":
+        a, b = vals
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return a * np.power(x, b)
+    if m == "log":
+        a, b = vals
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return a + b * np.log(x)
+    if m == "logistic":
+        a1, a2, x0, dx = vals
+        with np.errstate(over="ignore"):
+            return a2 + (a1 - a2) / (1 + np.exp((x - x0) / dx))
+    if m == "sine":
+        y0, a, xc, period = vals
+        return y0 + a * np.sin(2 * np.pi * (x - xc) / period)
+    if m == "custom":
+        ns = dict(_FORMULA_NS)
+        ns.update(zip(curve_param_names(curve), vals))
+        ns["x"] = x
+        with np.errstate(all="ignore"):
+            out = eval(_compiled(curve.get("formula", "")), {"__builtins__": {}}, ns)  # the user's own formula
+        return np.broadcast_to(np.asarray(out, dtype=float), x.shape).copy()
+    raise ValueError(f"Unknown curve {m!r}; available: {list(CURVES)}")
+
+
+_CODE_CACHE: dict[str, Any] = {}
+
+
+def _compiled(formula: str):
+    code = _CODE_CACHE.get(formula)
+    if code is None:
+        code = _CODE_CACHE[formula] = compile(formula.strip().replace("^", "**"), "<formula>", "eval")
+    return code
+
+
+def eval_curve(curve: dict | None, x) -> np.ndarray:
+    if not curve:
+        return np.zeros(np.shape(x))
+    return eval_curve_values(curve, x, [curve["params"][k]["value"] for k in curve_param_names(curve)])
+
+
+def _lin_solve(cols: list[np.ndarray], y: np.ndarray) -> tuple[np.ndarray, float]:
+    """Least-squares coefficients for y ≈ Σ c_k·cols_k and the residual sum of squares."""
+    a = np.column_stack(cols)
+    c, *_ = np.linalg.lstsq(a, y, rcond=None)
+    r = a @ c - y
+    return c, float(r @ r)
+
+
+def _guess_curve_values(curve: dict, xs: np.ndarray, ys: np.ndarray) -> list[float]:
+    m = curve["model"]
+    n = len(curve_param_names(curve))
+    span = float(np.ptp(xs)) or 1.0
+    one = np.ones_like(xs)
+    if m in ("linear", "poly"):
+        deg = 1 if m == "linear" else int(curve.get("degree", 2))
+        deg = min(deg, max(xs.size - 1, 0))
+        c = np.polynomial.polynomial.polyfit(xs, ys, deg) if xs.size > 1 else [float(ys.mean())]
+        return list(map(float, c)) + [0.0] * (n - len(c))
+    if m == "exp":
+        best = None
+        for tau in np.concatenate([span * np.logspace(-2.5, 1, 50), -span * np.logspace(-2.5, 1, 50)]):
+            with np.errstate(over="ignore"):
+                e = np.exp(-(xs - xs.min()) / tau)
+            if not np.all(np.isfinite(e)):
+                continue
+            c, ss = _lin_solve([one, e], ys)
+            if best is None or ss < best[0]:
+                best = (ss, c[0], c[1] * np.exp(xs.min() / tau), tau)  # A for exp(−x/τ) instead of exp(−(x−xmin)/τ)
+        return [float(v) for v in best[1:]] if best else [float(ys.min()), float(np.ptp(ys)), span / 3]
+    if m == "exp2":
+        taus = span * np.logspace(-2.5, 1, 25)
+        best = None
+        for i, t1 in enumerate(taus):
+            e1 = np.exp(-(xs - xs.min()) / t1)
+            for t2 in taus[i + 1:]:
+                c, ss = _lin_solve([one, e1, np.exp(-(xs - xs.min()) / t2)], ys)
+                if best is None or ss < best[0]:
+                    best = (ss, c, t1, t2)
+        if best is None:
+            return [float(ys.min()), float(np.ptp(ys)) / 2, span / 10, float(np.ptp(ys)) / 2, span / 2]
+        _, c, t1, t2 = best
+        return [float(c[0]), float(c[1] * np.exp(xs.min() / t1)), float(t1),
+                float(c[2] * np.exp(xs.min() / t2)), float(t2)]
+    if m == "power":
+        ok = (xs > 0) & (ys != 0)
+        s = np.sign(np.median(ys[ok])) if ok.any() else 1.0
+        ok &= np.sign(ys) == s
+        if ok.sum() >= 2:
+            b, la = np.polynomial.polynomial.polyfit(np.log(xs[ok]), np.log(np.abs(ys[ok])), 1)[::-1]
+            return [float(s * np.exp(la)), float(b)]
+        return [1.0, 1.0]
+    if m == "log":
+        ok = xs > 0
+        if ok.sum() >= 2:
+            c, _ = _lin_solve([one[ok], np.log(xs[ok])], ys[ok])
+            return [float(c[0]), float(c[1])]
+        return [float(ys.mean()), 1.0]
+    if m == "logistic":
+        best = None
+        for x0 in np.quantile(xs, np.linspace(0.05, 0.95, 19)):
+            for dx in span * np.logspace(-3, 0, 16):
+                with np.errstate(over="ignore"):
+                    s = 1 / (1 + np.exp((xs - x0) / dx))
+                c, ss = _lin_solve([one, s], ys)  # y = A2 + (A1 − A2)·s
+                if best is None or ss < best[0]:
+                    best = (ss, c[0] + c[1], c[0], x0, dx)
+        return [float(v) for v in best[1:]]
+    if m == "sine":
+        order = np.argsort(xs)
+        xo, yo = xs[order], ys[order]
+        npts = max(64, xs.size)
+        xu = np.linspace(xo[0], xo[-1], npts)
+        yu = np.interp(xu, xo, yo) - yo.mean()
+        spec_ = np.abs(np.fft.rfft(yu))
+        k = int(np.argmax(spec_[1:]) + 1) if spec_.size > 1 else 1
+        best = None
+        period_len = (xu[-1] - xu[0]) * npts / (npts - 1) or 1.0  # FFT bin k = k cycles over this length
+        for kk in np.linspace(max(k - 1, 0.5), k + 1, 41):
+            w = 2 * np.pi * kk / period_len
+            c, ss = _lin_solve([one, np.sin(w * xs), np.cos(w * xs)], ys)
+            if best is None or ss < best[0]:
+                best = (ss, c, w)
+        _, c, w = best
+        amp, phi = float(np.hypot(c[1], c[2])), float(np.arctan2(c[2], c[1]))
+        return [float(c[0]), amp, -phi / w, 2 * np.pi / w]
+    if m == "custom":
+        return [1.0] * n
+    raise ValueError(f"Unknown curve {m!r}; available: {list(CURVES)}")
+
+
+def guess_curve(model: str, x, y, xrange=None, degree: int = 2, formula: str = "",
+                old: dict | None = None) -> dict:
+    """A curve with start values estimated from the data.
+
+    ``old``: a previous curve; its fixed parameters keep their values, and every parameter of the
+    same name keeps its fixed flag and bounds (custom formulas also keep the old values).
+    """
+    if model not in CURVES:
+        raise ValueError(f"Unknown curve {model!r}; available: {list(CURVES)}")
+    curve: dict[str, Any] = {"model": model}
+    if model == "poly":
+        curve["degree"] = int(np.clip(degree, 1, MAX_POLY_DEGREE))
+    if model == "custom":
+        curve["formula"] = formula.strip()
+    names = curve_param_names(curve)  # raises for a bad formula
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    m = _range_mask(x, y, _clean_range(xrange))
+    xs, ys = x[m], y[m]
+    vals = _guess_curve_values(curve, xs, ys) if xs.size >= 2 else [1.0] * len(names)
+    curve["params"] = {k: _param(v) for k, v in zip(names, vals)}
+    old_p = (old or {}).get("params", {})
+    for k, p in curve["params"].items():
+        o = old_p.get(k)
+        if o is None:
+            continue
+        p.update(vary=o.get("vary", True), min=o.get("min"), max=o.get("max"))
+        if not p["vary"] or model == "custom":
+            p["value"] = float(o["value"])
+    return curve
+
+
 def voigt_fwhm(fwhm_g, fwhm_l):
     """Olivero & Longbothum approximation, accurate to 0.02 %."""
     return 0.5346 * fwhm_l + np.sqrt(0.2166 * fwhm_l ** 2 + fwhm_g ** 2)
@@ -215,8 +468,8 @@ def eval_baseline(spec: dict, x) -> np.ndarray:
 
 
 def eval_total(spec: dict, x) -> np.ndarray:
-    return eval_baseline(spec, x) + sum((eval_peak(p, x) for p in spec["peaks"]),
-                                        np.zeros(np.shape(x)))
+    return (eval_baseline(spec, x) + eval_curve(spec.get("curve"), x)
+            + sum((eval_peak(p, x) for p in spec["peaks"]), np.zeros(np.shape(x))))
 
 
 def scale_param(model: str) -> str:
@@ -433,6 +686,9 @@ def guess_peaks(x, y, n: int | None = None, model: str = "gaussian", baseline: s
 # ----------------------------------------------------------------------------
 def _entries(spec: dict) -> list[dict]:
     out = list(spec["baseline_params"])
+    curve = spec.get("curve")
+    if curve:
+        out.extend(curve["params"][k] for k in curve_param_names(curve))
     for p in spec["peaks"]:
         out.extend(p["params"][k] for k in MODELS[p["model"]][1])
     return out
@@ -466,6 +722,9 @@ def fit_spec(spec: dict, x, y, yerr=None, max_nfev: int = 20000) -> "FitResult":
         return (eval_total(spec, xs) - ys) * ws
 
     success, message, nfev = True, "No free parameters", 0
+    if free and not np.all(np.isfinite(resid(p0))):
+        raise ValueError("The function is not finite at the start values for some points (for example "
+                         "log or a power of x ≤ 0, or a division by zero). Change the start values or the fit range.")
     if free:
         ls = least_squares(resid, p0, bounds=(lo, hi), x_scale="jac", max_nfev=max_nfev)
         assign(ls.x)
@@ -507,6 +766,11 @@ class FitResult:
         self.success, self.message, self.nfev = success, message, nfev
         self.chi2, self.dof, self.redchi, self.r2 = chi2, dof, redchi, r2
         self.peaks = [self._peak_summary(i) for i in range(len(spec["peaks"]))]
+        curve = spec.get("curve")
+        # name -> (value, error) of the curve function's parameters
+        self.curve_params: dict[str, tuple[float, float | None]] = (
+            {k: (curve["params"][k]["value"], curve["params"][k]["error"]) for k in curve_param_names(curve)}
+            if curve else {})
 
     # -- derived quantities with propagated errors ------------------------------
     def _derived_error(self, func) -> float | None:
@@ -581,6 +845,11 @@ class FitResult:
                 if k in pk:
                     label = "Γ (resonance width)" if k == "fwhm" and pk["model"] == "fano" else PARAM_LABELS[k]
                     lines.append(f"  {label}  {pm(pk[k], pk.get(k + '_err'))}")
+        curve = self.spec.get("curve")
+        if curve:
+            lines.append(f"{CURVES[curve['model']][0]}:  {curve_formula(curve)}")
+            for k, (v, e) in self.curve_params.items():
+                lines.append(f"  {CURVE_PARAM_LABELS.get(k, k)}  {pm(v, e)}")
         bp = self.spec["baseline_params"]
         if bp:
             lines.append("")
@@ -609,6 +878,26 @@ class FitResult:
         curves = project.add_sheet(name, cols)
         curves.column_meta("fit")["comment"] = f"R²={self.r2:.6f}, reduced χ²={self.redchi:.4g}"
 
+        if self.spec.get("curve"):
+            names = list(self.curve_params)
+            rows = {"parameter": names + ["R²", "reduced χ²"],
+                    "value": [self.curve_params[k][0] for k in names] + [self.r2, self.redchi],
+                    "error": [np.nan if self.curve_params[k][1] is None else self.curve_params[k][1]
+                              for k in names] + [np.nan, np.nan]}
+        else:
+            rows = self._peak_rows()
+        pname = name + "_params"
+        if pname in project.sheets:
+            pname = unique_name(pname + "_", project.sheets)
+        params = project.add_sheet(pname, rows)
+        if self.spec.get("curve"):
+            params.column_meta("value")["comment"] = curve_formula(self.spec["curve"])
+        params.attrs["fit"] = {"spec": self.spec, "source": source or {}, "r2": self.r2,
+                               "redchi": self.redchi, "curves": curves.name}
+        curves.attrs["fit"] = params.attrs["fit"]
+        return curves, params
+
+    def _peak_rows(self) -> dict[str, list]:
         keys = REPORT_KEYS
         rows: dict[str, list] = {"peak": [], "model": []}
         for k in keys:
@@ -620,15 +909,7 @@ class FitResult:
                 rows[k].append(pk.get(k, np.nan))
                 e = pk.get(k + "_err")
                 rows[k + "_err"].append(np.nan if e is None else e)
-        rows = {k: v for k, v in rows.items() if not all(isinstance(a, float) and np.isnan(a) for a in v)}
-        pname = name + "_params"
-        if pname in project.sheets:
-            pname = unique_name(pname + "_", project.sheets)
-        params = project.add_sheet(pname, rows)
-        params.attrs["fit"] = {"spec": self.spec, "source": source or {}, "r2": self.r2,
-                               "redchi": self.redchi, "curves": curves.name}
-        curves.attrs["fit"] = params.attrs["fit"]
-        return curves, params
+        return {k: v for k, v in rows.items() if not all(isinstance(a, float) and np.isnan(a) for a in v)}
 
     def add_to_panel(self, panel, curves, components: bool = True) -> None:
         """Add fit (and component) curves from the ``curves`` worksheet to a plot panel."""
@@ -685,4 +966,23 @@ def fit_peaks(x, y, peaks: int | Sequence[str] | None = None, model: str = "gaus
                 xs = x[_range_mask(x, y, spec["xrange"])]
                 span = float(np.ptp(xs)) if xs.size else 1.0
                 spec["peaks"] = [convert_peak(p, mdl, span) for p, mdl in zip(spec["peaks"], models)]
+    return fit_spec(spec, x, y, yerr)
+
+
+def fit_curve(x, y, model: str = "poly", degree: int = 2, formula: str = "",
+              xrange: Sequence[float] | None = None, yerr=None, p0: dict | None = None) -> FitResult:
+    """Fit a curve function in one call.
+
+    model   : one of CURVES: "linear", "poly", "exp", "exp2", "power", "log", "logistic", "sine", "custom".
+    degree  : polynomial degree for model="poly".
+    formula : expression in x for model="custom", e.g. "a*exp(-b*x) + c" (other names are parameters).
+    p0      : start values by parameter name, replacing the automatic estimates.
+
+        res = dg.fit_curve(x, y, "poly", degree=3)
+        res.curve_params["a1"]       # (value, error)
+    """
+    spec = new_spec("none", xrange)
+    spec["curve"] = guess_curve(model, x, y, spec["xrange"], degree, formula)
+    for k, v in (p0 or {}).items():
+        spec["curve"]["params"][k]["value"] = float(v)
     return fit_spec(spec, x, y, yerr)

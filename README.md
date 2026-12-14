@@ -135,7 +135,7 @@ Baselines: none, constant, linear, quadratic, cubic. Profiles (use the name in t
 
 Each peak's height is computed from the fit, and its error is propagated through the covariance matrix; the same goes for the derived quantities (total FWHM, pulse FWHM, Fano peak position). Errors are scaled by the reduced χ², as Origin does by default. In the fit window, hovering over a profile shows its formula.
 
-In the app, open fitting from **Analysis → Peak fitting…** (Ctrl+F), the worksheet toolbar's **Peak fit**, or **Peak-fit this curve…** on the graph's **Curves** tab.
+In the app, open fitting from **Analysis → Fitting (peaks, curves)…** (Ctrl+F), the worksheet toolbar's **Fit**, or **Fit curve…** on the graph's **Curves** tab.
 
 - Peaks are found automatically when the window opens. Left-click on the plot to add a peak, right-click to remove the nearest one.
 - Every value in the parameter table can be edited, fixed, or given bounds; each peak can have its own profile.
@@ -158,6 +158,29 @@ res.peaks[0]["center"], res.peaks[0]["center_err"], res.peaks[0]["area"], res.r2
 curves, params = res.to_project(p, "Fit1")   # write to the project (can be reopened and adjusted in the app)
 res.make_graph(p, curves=curves)             # data + fit + residual graph
 res.add_to_panel(g.panel(0, 0), curves)      # or add the fit curves to an existing graph
+```
+
+## Curve fitting
+
+In the fit window, set **Fit type** to a function instead of "Peaks on a baseline". Start values are estimated from the data; each parameter can be edited, fixed or bounded as for peaks. The output parameter worksheet lists each parameter with its error, plus R² and reduced χ².
+
+| Name | Function | Parameters |
+|---|---|---|
+| `linear` | y = a + b·x | a, b |
+| `poly` | y = a0 + a1·x + … + an·xⁿ (degree 1–12) | a0 … an |
+| `exp` | y = y0 + A·exp(−x/τ) (τ < 0 is growth) | y0, A, tau |
+| `exp2` | y = y0 + A1·exp(−x/τ1) + A2·exp(−x/τ2) | y0, A1, tau1, A2, tau2 |
+| `power` | y = A·x^b | A, b |
+| `log` | y = a + b·ln(x) | a, b |
+| `logistic` | y = A2 + (A1 − A2)/(1 + exp((x − x0)/dx)) | A1, A2, x0, dx |
+| `sine` | y = y0 + A·sin(2π(x − xc)/T) | y0, A, xc, T |
+| `custom` | any expression in x, e.g. `a*exp(-b*x) + c`; every other name is a parameter | from the formula |
+
+```python
+res = dg.fit_curve(x, y, "poly", degree=3)
+res = dg.fit_curve(x, y, "custom", formula="A*sin(w*x + phi) + y0", p0={"w": 2.0})
+res.curve_params["a1"]                        # (value, error)
+print(res.report())
 ```
 
 ## What the app can do
